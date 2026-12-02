@@ -263,11 +263,48 @@ def run_bonus_ablation(base_config: LabConfig, standard: list[dict[str, Any]]) -
     )
 
 
+def run_live_comparison(base_config: LabConfig, conversations: list[dict[str, Any]], max_convs: int = 3) -> str:
+    """Compare offline vs live mode on a slice of `conversations` when `base_config.live_mode` is True."""
+
+    if not base_config.live_mode:
+        return (
+            "## Bonus B3 — Live Mode Not Enabled\n"
+            "Set LAB_FORCE_OFFLINE=0, LLM_PROVIDER, LLM_MODEL, and credentials in `.env` "
+            "(and install `lab/config/requirements-live.txt`) before running `--live`."
+        )
+
+    subset = conversations[: max(1, max_convs)]
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        specs = (
+            ("Offline Baseline", BaselineAgent, True),
+            ("Offline Advanced", AdvancedAgent, True),
+            ("Live Baseline", BaselineAgent, False),
+            ("Live Advanced", AdvancedAgent, False),
+        )
+        rows: list[BenchmarkRow] = []
+        for idx, (label, cls, offline_flag) in enumerate(specs):
+            state_dir = tmp_root / f"live_{idx}"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            cfg = dataclasses.replace(base_config, state_dir=state_dir)
+            agent = cls(cfg, force_offline=offline_flag)
+            rows.append(run_agent_benchmark(label, agent, subset, cfg))
+
+    return "\n".join(
+        [
+            f"## Bonus B3 — Offline vs Live Comparison ({len(subset)} conversations; provider={base_config.model.provider}, model={base_config.model.model_name})",
+            format_rows(rows),
+        ]
+    )
+
+
 def main() -> None:
     """Run Standard and Long-Context Stress benchmark suites and print comparison tables."""
 
     parser = argparse.ArgumentParser(description="Run Day18 Track3 offline memory benchmarks.")
     parser.add_argument("--bonus", action="store_true", help="Also run B1/B2 bonus ablation tables.")
+    parser.add_argument("--live", action="store_true", help="Run B3 offline-vs-live comparison if configured.")
+    parser.add_argument("--live-convs", type=int, default=3, help="Number of conversations for --live slice.")
     args = parser.parse_args()
 
     config = load_config(Path(__file__).resolve().parents[2])
@@ -286,6 +323,10 @@ def main() -> None:
     if args.bonus:
         print()
         print(run_bonus_ablation(config, standard))
+
+    if args.live:
+        print()
+        print(run_live_comparison(config, standard, max_convs=args.live_convs))
 
 
 if __name__ == "__main__":

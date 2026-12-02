@@ -10,7 +10,12 @@ from memory_store import (
     extract_profile_updates,
     merge_profile_facts,
 )
-from model_provider import build_chat_model
+from model_provider import (
+    build_chat_model,
+    input_tokens_from_usage,
+    message_text,
+    turn_messages,
+)
 
 
 @dataclass
@@ -28,21 +33,15 @@ class BaselineAgent:
         self.force_offline = force_offline
         self.sessions: dict[str, SessionState] = {}
 
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
         """Process one user turn within `thread_id` and return response plus token counts."""
 
         if not self.force_offline and self.langchain_agent is not None:
-            result = self.langchain_agent.invoke(
-                {"messages": [{"role": "user", "content": message}]},
-                config={"configurable": {"thread_id": thread_id}},
-            )
-            response_text = str(result["messages"][-1].content)
-            return {"response": response_text, "mode": "live"}
+            return self._reply_live(thread_id, message)
         return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -104,12 +103,53 @@ class BaselineAgent:
             "mode": "offline",
         }
 
+    def _reply_live(self, thread_id: str, message: str) -> dict[str, Any]:
+        """Invoke the live LangChain agent with within-thread `InMemorySaver` state."""
+
+        session = self.sessions.setdefault(thread_id, SessionState())
+        session.messages.append({"role": "user", "content": message})
+
+        result = self.langchain_agent.invoke(
+            {"messages": [{"role": "user", "content": message}]},
+            config={"configurable": {"thread_id": thread_id}},
+        )
+        all_msgs = result.get("messages", [])
+        new_msgs = turn_messages(all_msgs)
+        last_msg = new_msgs[-1] if new_msgs else all_msgs[-1]
+        response_text = message_text(last_msg)
+
+        provider_input = input_tokens_from_usage(new_msgs)
+        prompt_tokens = (
+            provider_input
+            if provider_input is not None
+            else sum(estimate_tokens(m["content"]) for m in session.messages)
+        )
+
+        session.messages.append({"role": "assistant", "content": response_text})
+        turn_tokens = estimate_tokens(message) + estimate_tokens(response_text)
+        session.token_usage += turn_tokens
+        session.prompt_tokens_processed += prompt_tokens
+
+        return {
+            "response": response_text,
+            "prompt_tokens": prompt_tokens,
+            "agent_tokens": turn_tokens,
+            "mode": "live",
+        }
+
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
+        """Build optional live LangChain baseline agent (`create_agent` + `InMemorySaver`)."""
 
-        Optionally wire `create_agent` + `InMemorySaver` here.
+        from langchain.agents import create_agent
+        from langgraph.checkpoint.memory import InMemorySaver
 
-        Use `build_chat_model(self.config.model)` so the baseline can run with any supported provider.
-        """
-
-        raise NotImplementedError
+        model = build_chat_model(self.config.model)
+        return create_agent(
+            model=model,
+            tools=[],
+            checkpointer=InMemorySaver(),
+            system_prompt=(
+                "Bạn là trợ lý AI hữu ích. Chỉ sử dụng ngữ cảnh trong phiên trò chuyện hiện tại "
+                "để trả lời ngắn gọn, chính xác; nếu không có thông tin trong phiên này, hãy nói rõ chưa biết."
+            ),
+        )

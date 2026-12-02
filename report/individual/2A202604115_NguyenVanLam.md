@@ -80,15 +80,15 @@ Nguồn log chạy thật: [lab/results/benchmark.txt](../../lab/results/benchma
    - Rule heuristic có nguy cơ lưu nhầm fact nếu người dùng dùng cách diễn đạt phủ định/ẩn dụ lạ, hoặc `summary` bị mất chi tiết phụ khi nén liên tiếp nhiều lần (`max_items = 6`).
    - Phép so khớp chuỗi (`NFC + casefold`) chưa tự phát hiện được trường hợp câu trả lời nhắc lại cả fact cũ lẫn fact mới nếu không có test phủ định kèm theo (như các ca kiểm tra correction ở CP3 và student test).
 5. **Test cá nhân và bằng chứng**:
-   - Đã hoàn thiện 4 test cốt lõi và bổ sung 2 test ngoài dataset trong `lab/tests/student/test_agents.py`: `test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall` (dữ liệu mới: Cần Thơ, kỹ sư dữ liệu), `test_compact_reduces_prompt_load_on_long_thread`, `test_correction_and_noise_outside_dataset` (Hải Phòng -> Vũng Tàu, giáo viên, lọc Tokyo/Chủ tịch), `test_user_and_shared_thread_isolation` (hai user dùng chung `thread_id="daily"`), cùng 3 test bonus B1/B2 trong `lab/tests/student/test_bonus.py`.
-   - Log đính kèm: [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`), [pytest-student.txt](../../lab/results/pytest-student.txt) (`9 passed`), [benchmark.txt](../../lab/results/benchmark.txt), [bonus-ablation.txt](../../lab/results/bonus-ablation.txt); chạy toàn suite `python lab/tools/test_lab.py -q` đạt `56 passed` và `check_frozen.py` báo `FROZEN OK: 39/39 protected files match`.
+   - Đã hoàn thiện 4 test cốt lõi và bổ sung 2 test ngoài dataset trong `lab/tests/student/test_agents.py`: `test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall` (dữ liệu mới: Cần Thơ, kỹ sư dữ liệu), `test_compact_reduces_prompt_load_on_long_thread`, `test_correction_and_noise_outside_dataset` (Hải Phòng -> Vũng Tàu, giáo viên, lọc Tokyo/Chủ tịch), `test_user_and_shared_thread_isolation` (hai user dùng chung `thread_id="daily"`), cùng 4 test bonus B1/B2/B3 trong `lab/tests/student/test_bonus.py`.
+   - Log đính kèm: [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`), [pytest-student.txt](../../lab/results/pytest-student.txt) (`10 passed`), [benchmark.txt](../../lab/results/benchmark.txt), [bonus-ablation.txt](../../lab/results/bonus-ablation.txt); chạy toàn suite `python lab/tools/test_lab.py -q` đạt `57 passed` và `check_frozen.py` báo `FROZEN OK: 39/39 protected files match`.
 6. **Lỗi thực tế đã tìm được và cách sửa**:
    - Khi chạy thử `AdvancedAgent` qua toàn bộ 14 câu recall của `conversations.json`, câu hỏi *"Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình."* kết thúc bằng dấu `.` nên chưa bị `_QUESTION_RE` loại ở bước `extract_profile_updates`, khiến `_INTERESTS_RE` bắt nhầm cụm *"đồ uống yêu thích của mình"* ghi vào trường `interests` trong `User.md`.
-   - Đã sửa bằng cách bổ sung nhận diện câu lệnh recall bắt đầu bằng `nhắc lại` (trừ `nhắc lại lần cuối`) hoặc `tóm tắt về mình` vào `_QUESTION_RE` và lọc các cụm phi kỹ thuật trong `_extract_interests_from_clause`; ngoài ra cũng sửa lỗi thiếu `\s+` sau `là` trong `_PROFESSION_RE` (gặp ở câu *"nghề của mình vẫn là backend engineer"*), bổ sung hỗ trợ `đang cân nhắc ... làm` cho ca confidence thấp ở B1 và bổ sung mẫu `nơi mình đang sống` trong `answer_recall_from_facts`. Sau khi sửa, chạy lại toàn bộ `56 passed` và `17/17` câu recall benchmark đều pass.
+   - Đã sửa bằng cách bổ sung nhận diện câu lệnh recall bắt đầu bằng `nhắc lại` (trừ `nhắc lại lần cuối`) hoặc `tóm tắt về mình` vào `_QUESTION_RE` và lọc các cụm phi kỹ thuật trong `_extract_interests_from_clause`; ngoài ra cũng sửa lỗi thiếu `\s+` sau `là` trong `_PROFESSION_RE` (gặp ở câu *"nghề của mình vẫn là backend engineer"*), bổ sung hỗ trợ `đang cân nhắc ... làm` cho ca confidence thấp ở B1 và bổ sung mẫu `nơi mình đang sống` trong `answer_recall_from_facts`. Sau khi sửa, chạy lại toàn bộ `57 passed` và `17/17` câu recall benchmark đều pass.
 
 ## Bonus và tự đánh giá
 
-Đã triển khai **2/3 phần bonus offline** (`B1` và `B2`; không làm `B3` live mode vì phần đánh giá không yêu cầu API key). Log đối chứng chạy từ lệnh `python lab/src/benchmark.py --bonus` lưu tại [bonus-ablation.txt](../../lab/results/bonus-ablation.txt).
+Đã triển khai **B1 (+3)**, **B2 (+3)** và phần code tích hợp **B3 (Live mode)** (chế độ core vẫn chạy 100% offline không cần API key). Log đối chứng offline B1/B2 chạy từ lệnh `python lab/src/benchmark.py --bonus` lưu tại [bonus-ablation.txt](../../lab/results/bonus-ablation.txt).
 
 1. **B1 — Confidence threshold (`+3`)**:
    - **Cơ chế**: `extract_profile_updates_with_confidence` gán điểm tin cậy trong `[0.0, 1.0]` (`0.90–0.95` cho khẳng định/đính chính rõ ràng; `0.45` cho câu suy đoán/lưỡng lự có *"có lẽ"*, *"hình như"*, *"đang cân nhắc"*, *"tạm thời ở/sống/làm"*). `AdvancedAgent._extract_confident_updates` chỉ ghi vào `User.md` khi `confidence >= config.confidence_threshold` (mặc định `0.7`).
@@ -115,12 +115,14 @@ Nguồn log chạy thật: [lab/results/benchmark.txt](../../lab/results/benchma
 
    - **Tác động và rủi ro**: Decay giúp giảm kích thước `User.md` (`631 → 293` bytes) và giảm prompt token (`24488 → 20055`), đồng thời fact được nhắc lại nhiều lần tồn tại lâu hơn fact chỉ nói một lần. Tuy nhiên, rủi ro trực tiếp là **quên mất các fact ít được lặp lại nhưng vẫn còn đúng** (ví dụ món ăn hoặc thú cưng chỉ nhắc 1–2 lần), kéo `Cross-session recall` giảm từ `1.000` xuống `0.857` (`half_life=18`) và `0.714` (`half_life=8`).
 
-3. **B3 — Live mode (`0/4`)**: Chưa thực hiện kết nối SDK/API LLM thật.
+3. **B3 — Live mode (code sẵn sàng; chờ log chạy model thật nếu dùng API key)**:
+   - **Kiến trúc code**: Cả `BaselineAgent._maybe_build_langchain_agent` và `AdvancedAgent._maybe_build_langchain_agent` dùng `build_chat_model(self.config.model)` (hỗ trợ `openai`, `custom`, `gemini`, `anthropic`, `ollama`, `openrouter`), `InMemorySaver`, import lazy chỉ khi `not force_offline and config.live_mode`. `AdvancedAgent` gắn thêm 4 tool thao tác `User.md` (`read_user_profile`, `write_user_profile`, `edit_user_profile`, `upsert_user_fact` qua `ToolRuntime[AgentContext]`), `@dynamic_prompt` nạp `User.md`, và `SummarizationMiddleware` nén lịch sử dài; `benchmark.py --live` hỗ trợ chạy đối chứng offline vs live trên một lát cắt hội thoại.
+   - **Kiểm chứng hiện tại & chi phí/rủi ro**: Đã kiểm chứng luồng routing `_reply_live`, guard `force_offline=True` và đọc `usage_metadata` qua graph giả lập (`test_b3_live_routing_and_force_offline_guard`), chưa gắn key thật để gọi API mạng (nên chưa tự chấm `+4` khi chưa có log chạy live thật). So với offline: chế độ live có độ trễ mạng, tốn phí API theo token (hoặc tải GPU/CPU nếu dùng Ollama), đầu ra không xác định hoàn toàn giữa các lần chạy, có nguy cơ tool call ghi nhầm fact nếu không nhắc prompt/confidence và cần tránh gửi dữ liệu cá nhân thật hay để lộ secret trong `.env`/log.
 
 - **Tự chấm phần bắt buộc (`C1–C10`)**:
   - C1 (`5/5`), C2 (`10/10`), C3 (`15/15`), C4 (`10/10`), C5 (`15/15`), C6 (`10/10`), C7 (`10/10`), C8 (`10/10`), C9 (`5/5`), C10 (`10/10`).
   - **Tổng bắt buộc**: **100/100**.
-- **Tổng bonus tự đánh giá**: **6/10** (`B1: +3/3`, `B2: +3/3`, `B3: 0/4`).
+- **Tổng bonus tự đánh giá hiện tại**: **6/10** (`B1: +3/3`, `B2: +3/3`, `B3: chờ chạy `.env` với model thật để lấy log đối chứng`).
 
 ## AI, tài liệu tham khảo và khó khăn
 

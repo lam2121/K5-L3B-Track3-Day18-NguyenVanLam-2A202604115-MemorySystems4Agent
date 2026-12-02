@@ -14,7 +14,12 @@ from memory_store import (
     extract_profile_updates_with_confidence,
     merge_profile_facts,
 )
-from model_provider import build_chat_model
+from model_provider import (
+    build_chat_model,
+    input_tokens_from_usage,
+    message_text,
+    turn_messages,
+)
 
 
 @dataclass
@@ -45,12 +50,13 @@ class AdvancedAgent:
         self.thread_tokens: dict[str, int] = {}
         self.thread_prompt_tokens: dict[str, int] = {}
         self._thread_scopes: dict[str, list[str]] = {}
+        self._live_compactions: dict[str, int] = {}
+        self._live_prev_msg_count: dict[str, int] = {}
         self.last_pruned_fields: list[str] = []
 
-        # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
-        # if not force_offline and self.config.live_mode:
-        #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     def _scoped_thread_id(self, user_id: str, thread_id: str) -> str:
         """Isolate compact-memory threads across distinct users even if `thread_id` collides."""
@@ -65,12 +71,7 @@ class AdvancedAgent:
         """Route between live mode (if enabled) and deterministic offline mode."""
 
         if not self.force_offline and self.langchain_agent is not None:
-            result = self.langchain_agent.invoke(
-                {"messages": [{"role": "user", "content": message}]},
-                config={"configurable": {"thread_id": self._scoped_thread_id(user_id, thread_id)}},
-            )
-            response_text = str(result["messages"][-1].content)
-            return {"response": response_text, "mode": "live"}
+            return self._reply_live(user_id, thread_id, message)
         return self._reply_offline(user_id, thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -92,7 +93,10 @@ class AdvancedAgent:
         """Return total number of compactions recorded for `thread_id`."""
 
         scopes = self._thread_scopes.get(thread_id, [])
-        return sum(self.compact_memory.compaction_count(scoped) for scoped in scopes)
+        return sum(
+            self.compact_memory.compaction_count(scoped) + self._live_compactions.get(scoped, 0)
+            for scoped in scopes
+        )
 
     def _extract_confident_updates(self, message: str) -> dict[str, str]:
         """Filter extracted candidate facts by `self.config.confidence_threshold`."""
@@ -193,18 +197,133 @@ class AdvancedAgent:
             no_info_reply="Mình chưa có thông tin này trong hồ sơ hoặc hội thoại hiện tại.",
         )
 
+    def _reply_live(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
+        """Invoke the live LangChain agent with `User.md` tools, dynamic prompt, and summarization."""
+
+        if self.decay_half_life is not None:
+            step = self.profile_store.advance_decay_step(user_id)
+            self.last_pruned_fields = self.profile_store.apply_decay(
+                user_id,
+                current_step=step,
+                half_life=self.decay_half_life,
+                min_strength=self.decay_min_strength,
+            )
+
+        scoped = self._scoped_thread_id(user_id, thread_id)
+        ctx = AgentContext(user_id=user_id, memory_path=str(self.profile_store.path_for(user_id)))
+        result = self.langchain_agent.invoke(
+            {"messages": [{"role": "user", "content": message}]},
+            config={"configurable": {"thread_id": scoped}},
+            context=ctx,
+        )
+
+        all_msgs = result.get("messages", [])
+        new_msgs = turn_messages(all_msgs)
+        last_msg = new_msgs[-1] if new_msgs else all_msgs[-1]
+        response_text = message_text(last_msg)
+
+        prev_count = self._live_prev_msg_count.get(scoped, 0)
+        if prev_count > 0 and len(all_msgs) <= prev_count:
+            self._live_compactions[scoped] = self._live_compactions.get(scoped, 0) + 1
+        self._live_prev_msg_count[scoped] = len(all_msgs)
+
+        provider_input = input_tokens_from_usage(new_msgs)
+        if provider_input is not None:
+            prompt_tokens = provider_input
+        else:
+            profile_tokens = estimate_tokens(self.profile_store.read_text(user_id))
+            msg_tokens = sum(estimate_tokens(message_text(m)) for m in all_msgs)
+            prompt_tokens = profile_tokens + msg_tokens
+
+        turn_tokens = estimate_tokens(message) + estimate_tokens(response_text)
+        self.thread_tokens[thread_id] = self.thread_tokens.get(thread_id, 0) + turn_tokens
+        self.thread_prompt_tokens[thread_id] = self.thread_prompt_tokens.get(thread_id, 0) + prompt_tokens
+
+        return {
+            "response": response_text,
+            "prompt_tokens": prompt_tokens,
+            "agent_tokens": turn_tokens,
+            "mode": "live",
+        }
+
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
+        """Build optional live LangChain agent with `User.md` tools, dynamic prompt, and summarization."""
 
-        Wire a live agent with tools and compact middleware.
+        from langchain.agents import create_agent
+        from langchain.agents.middleware import SummarizationMiddleware, dynamic_prompt
+        try:
+            from langchain.agents.middleware import ModelRequest
+        except ImportError:
+            from langchain.agents.middleware.types import ModelRequest
+        from langchain.tools import ToolRuntime, tool
+        from langgraph.checkpoint.memory import InMemorySaver
 
-        High-level design:
-        - `build_chat_model(self.config.model)` for the selected provider
-        - `InMemorySaver` for short-term thread state
-        - tool to read `User.md`
-        - tool to write/edit `User.md`
-        - dynamic prompt that injects profile memory
-        - summarization middleware for long threads
-        """
+        profile_store = self.profile_store
+        confidence_threshold = self.config.confidence_threshold
 
-        raise NotImplementedError
+        def _ctx_user_id(runtime_ctx: Any) -> str:
+            if isinstance(runtime_ctx, dict):
+                return str(runtime_ctx["user_id"])
+            return str(runtime_ctx.user_id)
+
+        @tool
+        def read_user_profile(runtime: ToolRuntime[AgentContext]) -> str:
+            """Read the persistent `User.md` profile for the current user."""
+
+            uid = _ctx_user_id(runtime.context)
+            return profile_store.read_text(uid) or "(Chưa có hồ sơ User.md)"
+
+        @tool
+        def write_user_profile(content: str, runtime: ToolRuntime[AgentContext]) -> str:
+            """Overwrite the persistent `User.md` profile with clean Markdown."""
+
+            uid = _ctx_user_id(runtime.context)
+            profile_store.write_text(uid, content)
+            return "Đã lưu hồ sơ User.md."
+
+        @tool
+        def edit_user_profile(search_text: str, replacement: str, runtime: ToolRuntime[AgentContext]) -> str:
+            """Replace the first occurrence of `search_text` inside `User.md`."""
+
+            uid = _ctx_user_id(runtime.context)
+            changed = profile_store.edit_text(uid, search_text, replacement)
+            return "Đã cập nhật User.md." if changed else "Không tìm thấy đoạn cần sửa trong User.md."
+
+        @tool
+        def upsert_user_fact(field: str, value: str, runtime: ToolRuntime[AgentContext]) -> str:
+            """Update or replace one structured profile field in `User.md`."""
+
+            uid = _ctx_user_id(runtime.context)
+            profile_store.upsert_facts(uid, {field: value})
+            return f"Đã cập nhật trường '{field}' trong User.md."
+
+        @dynamic_prompt
+        def profile_system_prompt(request: ModelRequest) -> str:
+            uid = _ctx_user_id(request.runtime.context)
+            profile_text = profile_store.read_text(uid) or "(Chưa có hồ sơ User.md)"
+            return (
+                "Bạn là trợ lý AI có bộ nhớ dài hạn theo từng người dùng.\n"
+                f"Ngưỡng tin cậy tối thiểu để ghi fact mới: {confidence_threshold:.2f}.\n"
+                "Quy tắc:\n"
+                "- Chỉ lưu fact ổn định (tên, nơi ở hiện tại, nghề nghiệp, style trả lời, sở thích, đồ uống, món ăn, thú cưng) bằng tool.\n"
+                "- Không lưu câu hỏi, câu đùa, suy đoán lưỡng lự hay địa điểm chỉ đi họp/du lịch ngắn ngày.\n"
+                "- Khi người dùng đính chính fact cũ, cập nhật đè bằng giá trị mới và không lặp lại fact cũ như còn hiệu lực.\n"
+                "- Trả lời ngắn gọn, bám sát style người dùng ưa thích.\n\n"
+                f"Hồ sơ hiện tại (`User.md` của user `{uid}`):\n{profile_text}"
+            )
+
+        model = build_chat_model(self.config.model)
+        return create_agent(
+            model=model,
+            tools=[read_user_profile, write_user_profile, edit_user_profile, upsert_user_fact],
+            checkpointer=InMemorySaver(),
+            context_schema=AgentContext,
+            middleware=[
+                profile_system_prompt,
+                SummarizationMiddleware(
+                    model=model,
+                    trigger=("tokens", self.config.compact_threshold_tokens),
+                    keep=("messages", self.config.compact_keep_messages),
+                ),
+            ],
+        )

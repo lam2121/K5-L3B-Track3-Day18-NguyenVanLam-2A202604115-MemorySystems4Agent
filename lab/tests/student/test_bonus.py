@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 import dataclasses
 import unicodedata
 from pathlib import Path
 
 from agent_advanced import AdvancedAgent
+from agent_baseline import BaselineAgent
 from config import load_config
-from memory_store import extract_profile_updates_with_confidence
+from memory_store import estimate_tokens, extract_profile_updates_with_confidence
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -94,3 +96,60 @@ def test_b2_memory_decay_time_and_frequency_effects(tmp_path: Path) -> None:
     recall_pet = _norm(agent.reply("u_decay", "fresh_pet", "Mình nuôi con gì?")["response"])
     assert "huế" in recall_loc
     assert "corgi" not in recall_pet
+
+
+@dataclass
+class _FakeMsg:
+    type: str
+    content: str
+    usage_metadata: dict[str, int] | None = None
+
+
+class _FakeCompiledGraph:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, object]] = []
+
+    def invoke(self, payload, config=None, context=None):
+        thread_id = config["configurable"]["thread_id"]
+        user_text = payload["messages"][-1]["content"]
+        self.calls.append((thread_id, user_text, context))
+        human = _FakeMsg(type="human", content=user_text)
+        ai = _FakeMsg(
+            type="ai",
+            content=f"Phản hồi live giả lập cho: {user_text}",
+            usage_metadata={"input_tokens": 42},
+        )
+        return {"messages": [human, ai]}
+
+
+def test_b3_live_routing_and_force_offline_guard(tmp_path: Path) -> None:
+    """B3: verify force_offline skips live initialization and _reply_live extracts response and usage."""
+
+    live_cfg = dataclasses.replace(_make_bonus_config(tmp_path), live_mode=True)
+
+    # Even with live_mode=True, force_offline=True must stay completely offline without building LangChain agent.
+    offline_base = BaselineAgent(live_cfg, force_offline=True)
+    offline_adv = AdvancedAgent(live_cfg, force_offline=True)
+    assert offline_base.langchain_agent is None
+    assert offline_adv.langchain_agent is None
+    assert offline_base.reply("u", "t1", "Xin chào")["mode"] == "offline"
+    assert offline_adv.reply("u", "t1", "Xin chào")["mode"] == "offline"
+
+    # Inject a deterministic fake LangChain compiled graph to verify _reply_live path without network calls.
+    base_live = BaselineAgent(_make_bonus_config(tmp_path / "b"), force_offline=False)
+    adv_live = AdvancedAgent(_make_bonus_config(tmp_path / "a"), force_offline=False)
+    fake_base_graph = _FakeCompiledGraph()
+    fake_adv_graph = _FakeCompiledGraph()
+    base_live.langchain_agent = fake_base_graph
+    adv_live.langchain_agent = fake_adv_graph
+
+    base_res = base_live.reply("u1", "t_live", "Xin chào")
+    adv_res = adv_live.reply("u1", "t_live", "Mình ở Huế")
+
+    assert base_res["mode"] == "live" and base_res["prompt_tokens"] == 42
+    assert adv_res["mode"] == "live" and adv_res["prompt_tokens"] == 42
+    assert base_live.prompt_token_usage("t_live") == 42
+    assert adv_live.prompt_token_usage("t_live") == 42
+    assert base_live.token_usage("t_live") == estimate_tokens("Xin chào") + estimate_tokens(base_res["response"])
+    assert adv_live.token_usage("t_live") == estimate_tokens("Mình ở Huế") + estimate_tokens(adv_res["response"])
+    assert fake_adv_graph.calls[0][2].user_id == "u1"
