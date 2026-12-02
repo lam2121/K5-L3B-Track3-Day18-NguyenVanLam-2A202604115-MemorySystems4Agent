@@ -27,7 +27,8 @@ _ADDITIVE_FIELDS = frozenset({"response_style", "interests"})
 _QUESTION_RE = re.compile(
     r"(?:\?\s*$"
     r"|\b(?:phải không|đúng không|hay không|có phải|là gì|tên gì|ở đâu|nghề gì|con gì|như thế nào)\b"
-    r"|^(?:bạn có thể|bạn thử nhớ|hãy nhắc|nhắc lại xem)\b)",
+    r"|^(?:bạn có thể|bạn thử nhớ|hãy nhắc|nhắc lại xem|tóm tắt\s+(?:ngắn\s+)?về\s+(?:mình|tôi))\b"
+    r"|^(?:nhắc lại\b(?!\s+lần cuối))|(?:,\s*nhắc lại\s+(?:giúp|cho)\b))",
     re.IGNORECASE,
 )
 _NOISE_OR_NEGATED_RE = re.compile(
@@ -106,7 +107,7 @@ _STYLE_BODY_RE = re.compile(
     re.IGNORECASE,
 )
 _STYLE_DESCRIPTOR_RE = re.compile(
-    r"\b(?:ngắn|gọn|bullet|ví dụ|cấu trúc|trade-off|rõ ý|chi tiết|súc tích|định lượng|bước|concise|short|detail)\b",
+    r"\b(?:ngắn|gọn|bullet|ví dụ|cấu trúc|trade-off|rõ ý|chi tiết|súc tích|bước|concise|short|detail)\b",
     re.IGNORECASE,
 )
 _INTERESTS_RE = re.compile(
@@ -267,7 +268,7 @@ def answer_recall_from_facts(question: str, facts: dict[str, str], no_info_reply
 
     field_patterns: tuple[tuple[str, str], ...] = (
         ("name", r"\b(?:tên|là ai|biết .* không)\b"),
-        ("location", r"\b(?:ở đâu|nơi ở|sống ở|đang ở|còn ở|huế|đà nẵng|hà nội|nha trang)\b"),
+        ("location", r"\b(?:ở đâu|nơi ở|nơi\s+(?:mình|tôi|bạn)\s+(?:đang\s+)?(?:ở|sống)|sống ở|đang sống|đang ở|còn ở|chỗ ở|huế|đà nẵng|hà nội|nha trang)\b"),
         ("profession", r"\b(?:nghề|làm gì|công việc|product manager|mlops|backend)\b"),
         ("response_style", r"\b(?:style|kiểu trả lời|phong cách|cách trả lời|trả lời như thế nào)\b"),
         ("interests", r"\b(?:quan tâm|sở thích|chủ đề|lĩnh vực)\b"),
@@ -426,7 +427,7 @@ def _extract_interests_from_clause(clause: str, exclude_items: set[str]) -> str 
             continue
         if _STYLE_CUE_RE.search(item):
             continue
-        if re.search(r"\b(?:này|đó|kia|cách|việc|câu|lời|markdown|định lượng)\b", item_cf):
+        if re.search(r"\b(?:này|đó|kia|cách|việc|câu|lời|markdown|định lượng|của mình|đồ uống|món ăn)\b", item_cf):
             continue
         if any(w in item_cf for w in ("cà phê", "trà ", "mì ", "phở", "bún", "cơm")):
             continue
