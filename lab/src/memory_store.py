@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,15 @@ _CONDITIONAL_BLOCK_RE = re.compile(
     r"^nếu\b.*(?:\bđừng\b|\bví dụ cũ\b|\bthông tin cũ\b|\bai đó\b|\bkhông phải\b)",
     re.IGNORECASE,
 )
+_HEDGED_UNCERTAINTY_RE = re.compile(
+    r"(?:\bcó lẽ\b|\bhình như\b|\bchắc là\b|\bđang cân nhắc\b|\bcó thể sẽ\b"
+    r"|\bchưa chắc\b|\bnghe đồn\b|\bbiết đâu\b|\btạm thời\s+(?:ở|sống|làm)\b|\bđang thử\b)",
+    re.IGNORECASE,
+)
+_STRONG_CONFIDENCE_RE = re.compile(
+    r"(?:\bđính chính\b|\bchuyển sang\b|\bkhông còn\b|\bhiện tại\b|\byêu thích\b|\bnhắc lại lần cuối\b)",
+    re.IGNORECASE,
+)
 
 _LOCATION_CUE_RE = re.compile(
     r"(?:\b(?:đang sống ở|sống ở|đang ở|hiện ở|vẫn ở|làm việc ở|chuyển sang|chuyển đến|chuyển tới|chuyển về)\b"
@@ -68,7 +78,7 @@ _NAME_RE = re.compile(
 _PROFESSION_RE = re.compile(
     r"(?:nghề(?:\s+nghiệp)?(?:\s+hiện\s+tại)?(?:\s+(?:của\s+mình|của\s+tôi|thì))?\s+(?:vẫn\s+là|hiện\s+là|là)\s+"
     r"|^\s*nghề\s+(?!nghiệp\b)"
-    r"|(?:(?:mình|tôi)\s+(?:vẫn\s+là|hiện\s+là|đang\s+làm|vẫn\s+làm|làm\s+nghề|làm)|(?:^|\bvà\s+)(?:đang\s+)?làm)\s+"
+    r"|(?:(?:mình|tôi)\s+(?:vẫn\s+là|hiện\s+là|đang\s+làm|vẫn\s+làm|làm\s+nghề|làm|đang\s+cân\s+nhắc(?:\s+chuyển\s+sang)?\s+làm)|(?:^|\bvà\s+)(?:đang\s+)?làm)\s+"
     r"|chuyển\s+sang(?:\s+làm)?\s+)"
     r"([A-Za-zÀ-ỹ0-9/+_\-]+(?:\s+[A-Za-zÀ-ỹ0-9/+_\-]+){0,4})",
     re.IGNORECASE,
@@ -203,6 +213,23 @@ class UserProfileStore:
                 parsed[key] = value
         return parsed
 
+    def _render_and_write_facts(self, user_id: str, merged: dict[str, str], current_text: str) -> Path:
+        """Render structured facts alongside preserved unstructured notes and write `User.md`."""
+
+        extra_lines = _unstructured_lines(current_text)
+        if not merged and not extra_lines:
+            return self.write_text(user_id, "")
+        lines = ["# User Profile", ""] if merged else []
+        ordered_keys = [k for k in PROFILE_FIELDS if k in merged] + [k for k in merged if k not in PROFILE_FIELDS]
+        for key in ordered_keys:
+            label = PROFILE_FIELDS.get(key, key)
+            lines.append(f"- **{label}**: {merged[key]}")
+        if extra_lines:
+            if lines:
+                lines.append("")
+            lines.extend(extra_lines)
+        return self.write_text(user_id, "\n".join(lines).rstrip() + "\n")
+
     def upsert_facts(self, user_id: str, updates: dict[str, str]) -> Path:
         """Merge extracted facts into `User.md`, replacing corrected scalar values cleanly."""
 
@@ -211,16 +238,100 @@ class UserProfileStore:
 
         current_text = self.read_text(user_id)
         merged = merge_profile_facts(self.facts(user_id), updates)
+        return self._render_and_write_facts(user_id, merged, current_text)
 
-        extra_lines = _unstructured_lines(current_text)
-        lines = ["# User Profile", ""]
-        ordered_keys = [k for k in PROFILE_FIELDS if k in merged] + [k for k in merged if k not in PROFILE_FIELDS]
-        for key in ordered_keys:
-            label = PROFILE_FIELDS.get(key, key)
-            lines.append(f"- **{label}**: {merged[key]}")
-        if extra_lines:
-            lines.extend(["", *extra_lines])
-        return self.write_text(user_id, "\n".join(lines).rstrip() + "\n")
+    def _meta_path_for(self, user_id: str) -> Path:
+        return self.path_for(user_id).with_name("User.meta.json")
+
+    def _read_decay_meta(self, user_id: str) -> dict[str, object]:
+        meta_path = self._meta_path_for(user_id)
+        if not meta_path.exists():
+            return {"step": 0, "fields": {}}
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("step", 0)
+                data.setdefault("fields", {})
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {"step": 0, "fields": {}}
+
+    def _write_decay_meta(self, user_id: str, meta: dict[str, object]) -> None:
+        meta_path = self._meta_path_for(user_id)
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def advance_decay_step(self, user_id: str) -> int:
+        """Advance and persist the logical turn counter for `user_id`."""
+
+        meta = self._read_decay_meta(user_id)
+        step = int(meta.get("step", 0)) + 1
+        meta["step"] = step
+        self._write_decay_meta(user_id, meta)
+        return step
+
+    def record_fact_observations(self, user_id: str, fields: list[str] | tuple[str, ...] | set[str], step: int) -> None:
+        """Record observation step and increment reinforcement frequency for each fact field."""
+
+        if not fields:
+            return
+        meta = self._read_decay_meta(user_id)
+        meta["step"] = max(int(meta.get("step", 0)), step)
+        field_meta: dict[str, dict[str, int]] = meta.setdefault("fields", {})  # type: ignore[assignment]
+        for key in fields:
+            entry = field_meta.get(key, {"last_seen": step, "count": 0})
+            entry["last_seen"] = step
+            entry["count"] = int(entry.get("count", 0)) + 1
+            field_meta[key] = entry
+        self._write_decay_meta(user_id, meta)
+
+    def fact_strength(self, user_id: str, field: str, current_step: int, half_life: float) -> float:
+        """Compute time-and-frequency memory strength in (0.0, 1.0] for one stored fact."""
+
+        if half_life <= 0:
+            return 0.0
+        meta = self._read_decay_meta(user_id)
+        field_meta: dict[str, dict[str, int]] = meta.get("fields", {})  # type: ignore[assignment]
+        entry = field_meta.get(field)
+        if not entry:
+            return 1.0
+        age = max(0, current_step - int(entry.get("last_seen", current_step)))
+        count = max(1, int(entry.get("count", 1)))
+        effective_half_life = half_life * (1.0 + 0.5 * (count - 1))
+        return float(0.5 ** (age / effective_half_life))
+
+    def apply_decay(
+        self,
+        user_id: str,
+        current_step: int,
+        half_life: float,
+        min_strength: float = 0.35,
+    ) -> list[str]:
+        """Prune facts whose time-and-frequency strength falls below `min_strength`."""
+
+        current_facts = self.facts(user_id)
+        if not current_facts:
+            return []
+
+        meta = self._read_decay_meta(user_id)
+        field_meta: dict[str, dict[str, int]] = meta.get("fields", {})  # type: ignore[assignment]
+        pruned: list[str] = []
+        retained: dict[str, str] = {}
+
+        for key, value in current_facts.items():
+            strength = self.fact_strength(user_id, key, current_step, half_life)
+            if strength < min_strength:
+                pruned.append(key)
+                field_meta.pop(key, None)
+            else:
+                retained[key] = value
+
+        if pruned:
+            current_text = self.read_text(user_id)
+            self._render_and_write_facts(user_id, retained, current_text)
+            self._write_decay_meta(user_id, meta)
+        return pruned
 
 
 def merge_profile_facts(existing: dict[str, str], updates: dict[str, str]) -> dict[str, str]:
@@ -382,7 +493,7 @@ def _extract_profession_from_clause(clause: str) -> str | None:
         return None
     cleaned = _clean_captured_phrase(
         raw,
-        r"\b(?:cho|tại|ở|nữa|nhé|không đổi|để|vì|nhưng|chứ|và)\b",
+        r"\b(?:cho|tại|ở|nữa|nhé|không đổi|để|vì|nhưng|chứ|và|vào)\b",
     )
     if not cleaned or cleaned.casefold() in {"gì", "ai", "đó", "công việc", "hiện tại"}:
         return None
@@ -436,14 +547,36 @@ def _extract_interests_from_clause(clause: str, exclude_items: set[str]) -> str 
     return ", ".join(kept) if kept else None
 
 
-def extract_profile_updates(message: str) -> dict[str, str]:
-    """Convert raw user text into stable profile facts, ignoring questions and noise."""
+def _clause_confidence(sentence: str, clause: str) -> float:
+    """Assign heuristic confidence in [0.0, 1.0], penalizing hedged or tentative phrasing."""
+
+    if _HEDGED_UNCERTAINTY_RE.search(clause) or _HEDGED_UNCERTAINTY_RE.search(sentence):
+        return 0.45
+    if _STRONG_CONFIDENCE_RE.search(clause) or _STRONG_CONFIDENCE_RE.search(sentence):
+        return 0.95
+    return 0.90
+
+
+def extract_profile_updates_with_confidence(message: str) -> dict[str, tuple[str, float]]:
+    """Extract candidate profile facts paired with heuristic confidence scores in [0.0, 1.0]."""
 
     text = normalize_text(message)
     if not text:
         return {}
 
-    updates: dict[str, str] = {}
+    updates: dict[str, tuple[str, float]] = {}
+
+    def _record(field: str, value: str, conf: float, additive: bool = False) -> None:
+        if field in updates:
+            prev_val, prev_conf = updates[field]
+            if additive:
+                merged_val = _merge_additive_value(prev_val, value, comma_items=(field == "interests"))
+                updates[field] = (merged_val, max(prev_conf, conf))
+                return
+            if conf < prev_conf:
+                return
+        updates[field] = (value, conf)
+
     for sentence in split_sentences(text):
         if _QUESTION_RE.search(sentence) or _CONDITIONAL_BLOCK_RE.search(sentence):
             continue
@@ -459,6 +592,8 @@ def extract_profile_updates(message: str) -> dict[str, str]:
                 if re.match(r"^nếu\b", sub, re.IGNORECASE):
                     continue
 
+                conf = _clause_confidence(sentence, sub)
+
                 name_m = _NAME_RE.search(sub)
                 if name_m:
                     name_val = _clean_captured_phrase(
@@ -466,54 +601,61 @@ def extract_profile_updates(message: str) -> dict[str, str]:
                         r"\b(?:và|hiện|đang|ở|làm|nghề|còn|nhưng|nên|vì)\b",
                     )
                     if name_val and name_val.casefold() not in {"gì", "nào", "ai", "là"}:
-                        updates["name"] = name_val
+                        _record("name", name_val, conf)
 
                 loc_val = _extract_location_from_clause(sub)
                 if loc_val:
-                    updates["location"] = loc_val
+                    _record("location", loc_val, conf)
 
                 prof_val = _extract_profession_from_clause(sub)
                 if prof_val:
-                    updates["profession"] = prof_val
+                    _record("profession", prof_val, conf)
 
                 drink_m = _DRINK_RE.search(sub)
                 if drink_m:
                     drink_val = _clean_captured_phrase(drink_m.group(1), r"\b(?:như cũ|mỗi ngày|nhưng|và)\b")
                     if drink_val:
-                        updates["favorite_drink"] = drink_val
+                        _record("favorite_drink", drink_val, conf)
 
                 food_m = _FOOD_RE.search(sub)
                 if food_m:
                     raw_food = food_m.group(1) or food_m.group(2)
                     food_val = _clean_captured_phrase(raw_food, r"\b(?:và|vì|nhưng)\b")
                     if food_val:
-                        updates["favorite_food"] = food_val
+                        _record("favorite_food", food_val, conf)
 
                 pet_m = _PET_RE.search(sub)
                 if pet_m:
                     raw_pet = pet_m.group(1) or pet_m.group(2)
                     pet_val = _clean_captured_phrase(raw_pet, r"\b(?:vì|nên|dạo này|hôm nay|chắc)\b")
                     if pet_val:
-                        updates["pet"] = pet_val
+                        _record("pet", pet_val, conf)
 
+            major_conf = _clause_confidence(sentence, major)
             style_val = _extract_style_from_clause(major)
             if style_val:
-                updates["response_style"] = (
-                    _merge_additive_value(updates["response_style"], style_val)
-                    if "response_style" in updates
-                    else style_val
-                )
+                _record("response_style", style_val, major_conf, additive=True)
 
-            exclude = {v.casefold() for k, v in updates.items() if k in {"favorite_drink", "favorite_food", "pet"}}
+            exclude = {
+                val.casefold()
+                for k, (val, _) in updates.items()
+                if k in {"favorite_drink", "favorite_food", "pet"}
+            }
             interests_val = _extract_interests_from_clause(major, exclude)
             if interests_val:
-                updates["interests"] = (
-                    _merge_additive_value(updates["interests"], interests_val, comma_items=True)
-                    if "interests" in updates
-                    else interests_val
-                )
+                _record("interests", interests_val, major_conf, additive=True)
 
     return updates
+
+
+def extract_profile_updates(message: str) -> dict[str, str]:
+    """Convert raw user text into stable profile facts, ignoring questions, noise, and hedges."""
+
+    return {
+        field: value
+        for field, (value, confidence) in extract_profile_updates_with_confidence(message).items()
+        if confidence >= 0.7
+    }
 
 
 def _condense_message_content(content: str, max_chars: int = 120) -> str:

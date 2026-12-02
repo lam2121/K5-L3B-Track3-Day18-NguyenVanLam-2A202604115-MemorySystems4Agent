@@ -80,27 +80,47 @@ Nguồn log chạy thật: [lab/results/benchmark.txt](../../lab/results/benchma
    - Rule heuristic có nguy cơ lưu nhầm fact nếu người dùng dùng cách diễn đạt phủ định/ẩn dụ lạ, hoặc `summary` bị mất chi tiết phụ khi nén liên tiếp nhiều lần (`max_items = 6`).
    - Phép so khớp chuỗi (`NFC + casefold`) chưa tự phát hiện được trường hợp câu trả lời nhắc lại cả fact cũ lẫn fact mới nếu không có test phủ định kèm theo (như các ca kiểm tra correction ở CP3 và student test).
 5. **Test cá nhân và bằng chứng**:
-   - Đã hoàn thiện 4 test cốt lõi và bổ sung 2 test ngoài dataset trong `lab/tests/student/test_agents.py`: `test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall` (dữ liệu mới: Cần Thơ, kỹ sư dữ liệu), `test_compact_reduces_prompt_load_on_long_thread`, `test_correction_and_noise_outside_dataset` (Hải Phòng -> Vũng Tàu, giáo viên, lọc Tokyo/Chủ tịch), `test_user_and_shared_thread_isolation` (hai user dùng chung `thread_id="daily"`).
-   - Log đính kèm: [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`), [pytest-student.txt](../../lab/results/pytest-student.txt) (`6 passed`), [benchmark.txt](../../lab/results/benchmark.txt); chạy toàn suite `python lab/tools/test_lab.py -q` đạt `53 passed` và `check_frozen.py` báo `FROZEN OK: 39/39 protected files match`.
+   - Đã hoàn thiện 4 test cốt lõi và bổ sung 2 test ngoài dataset trong `lab/tests/student/test_agents.py`: `test_user_markdown_read_write_edit`, `test_compact_trigger`, `test_cross_session_recall` (dữ liệu mới: Cần Thơ, kỹ sư dữ liệu), `test_compact_reduces_prompt_load_on_long_thread`, `test_correction_and_noise_outside_dataset` (Hải Phòng -> Vũng Tàu, giáo viên, lọc Tokyo/Chủ tịch), `test_user_and_shared_thread_isolation` (hai user dùng chung `thread_id="daily"`), cùng 3 test bonus B1/B2 trong `lab/tests/student/test_bonus.py`.
+   - Log đính kèm: [pytest-core.txt](../../lab/results/pytest-core.txt) (`27 passed`), [pytest-student.txt](../../lab/results/pytest-student.txt) (`9 passed`), [benchmark.txt](../../lab/results/benchmark.txt), [bonus-ablation.txt](../../lab/results/bonus-ablation.txt); chạy toàn suite `python lab/tools/test_lab.py -q` đạt `56 passed` và `check_frozen.py` báo `FROZEN OK: 39/39 protected files match`.
 6. **Lỗi thực tế đã tìm được và cách sửa**:
    - Khi chạy thử `AdvancedAgent` qua toàn bộ 14 câu recall của `conversations.json`, câu hỏi *"Nhắc lại style trả lời mình thích và đồ uống yêu thích của mình."* kết thúc bằng dấu `.` nên chưa bị `_QUESTION_RE` loại ở bước `extract_profile_updates`, khiến `_INTERESTS_RE` bắt nhầm cụm *"đồ uống yêu thích của mình"* ghi vào trường `interests` trong `User.md`.
-   - Đã sửa bằng cách bổ sung nhận diện câu lệnh recall bắt đầu bằng `nhắc lại` (trừ `nhắc lại lần cuối`) hoặc `tóm tắt về mình` vào `_QUESTION_RE` và lọc các cụm phi kỹ thuật trong `_extract_interests_from_clause`; ngoài ra cũng sửa lỗi thiếu `\s+` sau `là` trong `_PROFESSION_RE` (gặp ở câu *"nghề của mình vẫn là backend engineer"*) và bổ sung mẫu `nơi mình đang sống` trong `answer_recall_from_facts`. Sau khi sửa, chạy lại toàn bộ `53 passed` và `17/17` câu recall benchmark đều pass.
+   - Đã sửa bằng cách bổ sung nhận diện câu lệnh recall bắt đầu bằng `nhắc lại` (trừ `nhắc lại lần cuối`) hoặc `tóm tắt về mình` vào `_QUESTION_RE` và lọc các cụm phi kỹ thuật trong `_extract_interests_from_clause`; ngoài ra cũng sửa lỗi thiếu `\s+` sau `là` trong `_PROFESSION_RE` (gặp ở câu *"nghề của mình vẫn là backend engineer"*), bổ sung hỗ trợ `đang cân nhắc ... làm` cho ca confidence thấp ở B1 và bổ sung mẫu `nơi mình đang sống` trong `answer_recall_from_facts`. Sau khi sửa, chạy lại toàn bộ `56 passed` và `17/17` câu recall benchmark đều pass.
 
 ## Bonus và tự đánh giá
 
-- **Phần bonus**: Không thực hiện phần bonus (`B1–B3 = 0/10`).
+Đã triển khai **2/3 phần bonus offline** (`B1` và `B2`; không làm `B3` live mode vì phần đánh giá không yêu cầu API key). Log đối chứng chạy từ lệnh `python lab/src/benchmark.py --bonus` lưu tại [bonus-ablation.txt](../../lab/results/bonus-ablation.txt).
+
+1. **B1 — Confidence threshold (`+3`)**:
+   - **Cơ chế**: `extract_profile_updates_with_confidence` gán điểm tin cậy trong `[0.0, 1.0]` (`0.90–0.95` cho khẳng định/đính chính rõ ràng; `0.45` cho câu suy đoán/lưỡng lự có *"có lẽ"*, *"hình như"*, *"đang cân nhắc"*, *"tạm thời ở/sống/làm"*). `AdvancedAgent._extract_confident_updates` chỉ ghi vào `User.md` khi `confidence >= config.confidence_threshold` (mặc định `0.7`).
+   - **Đối chứng trước/sau** (`test_b1_confidence_threshold_blocks_low_confidence_overwrite` và `benchmark.py --bonus`):
+
+     | Cấu hình | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) |
+     |----------|------------------:|------------------------:|---------------------:|-----------------:|----------------------:|
+     | `Adv (threshold=0.0)` | 168 | 451 | 0.500 | 2.67 | 183 |
+     | `Adv (threshold=0.7)` | 175 | 429 | 1.000 | 5.00 | 179 |
+
+     Khi `threshold=0.0`, câu lưỡng lự (*"Có lẽ mình chuyển sang sống ở Đà Lạt"*, *"Mình đang cân nhắc làm product manager"*) ghi đè fact thật làm recall giảm còn `0.5`; bật `threshold=0.7` lọc sạch nhiễu tin cậy thấp và giữ `recall = 1.0`.
+
+2. **B2 — Memory decay có kiểm soát (`+3`)**:
+   - **Cơ chế**: `UserProfileStore` lưu bước logic và tần suất củng cố trong `User.meta.json` (`advance_decay_step`, `record_fact_observations`). Công thức cường độ nhớ kết hợp **thời gian** (`age = current_step - last_seen`) và **tần suất** (`count`):
+     $$\text{strength}(f, t) = 0.5^{\,\frac{\text{age}}{\text{half\_life} \cdot (1 + 0.5 \cdot (\text{count} - 1))}}$$
+     Fact có `strength < min_strength` (`0.35`) bị cắt khỏi `User.md` qua `apply_decay`.
+   - **Đối chứng trên suite Standard** (`benchmark.py --bonus`) và test thời gian/tần suất (`test_b2_memory_decay_time_and_frequency_effects`):
+
+     | Cấu hình | Agent tokens only | Prompt tokens processed | Cross-session recall | Response quality | Memory growth (bytes) |
+     |----------|------------------:|------------------------:|---------------------:|-----------------:|----------------------:|
+     | `Adv (no decay)` | 3031 | 24488 | 1.000 | 5.00 | 631 |
+     | `Adv (half_life=18)` | 3035 | 23417 | 0.857 | 4.59 | 516 |
+     | `Adv (half_life=8)` | 2991 | 20055 | 0.714 | 3.99 | 293 |
+
+   - **Tác động và rủi ro**: Decay giúp giảm kích thước `User.md` (`631 → 293` bytes) và giảm prompt token (`24488 → 20055`), đồng thời fact được nhắc lại nhiều lần tồn tại lâu hơn fact chỉ nói một lần. Tuy nhiên, rủi ro trực tiếp là **quên mất các fact ít được lặp lại nhưng vẫn còn đúng** (ví dụ món ăn hoặc thú cưng chỉ nhắc 1–2 lần), kéo `Cross-session recall` giảm từ `1.000` xuống `0.857` (`half_life=18`) và `0.714` (`half_life=8`).
+
+3. **B3 — Live mode (`0/4`)**: Chưa thực hiện kết nối SDK/API LLM thật.
+
 - **Tự chấm phần bắt buộc (`C1–C10`)**:
-  - C1 (`5/5`): `estimate_tokens` ổn định, `0` cho chuỗi rỗng, dùng chung giữa các module.
-  - C2 (`10/10`): `UserProfileStore` đủ CRUD, `edit_text` thay 1 lần, bảo vệ path và tách user.
-  - C3 (`15/15`): `CompactMemoryManager` giữ `recent`, kế thừa fact từ `summary` cũ, giảm prompt load ở luồng dài.
-  - C4 (`10/10`): `BaselineAgent` nhớ trong thread, quên sang thread mới, không tạo `User.md`, đếm đúng token.
-  - C5 (`15/15`): `AdvancedAgent` nhớ qua instance mới, prompt gồm `User.md + summary + recent`.
-  - C6 (`10/10`): Correction thay thế fact cũ, bỏ qua câu hỏi/nơi đi họp/câu đùa, tách biệt user kể cả khi trùng `thread_id`.
-  - C7 (`10/10`): Đủ 6 chỉ số benchmark, công thức quality `0–5` và recall NFC/casefold rõ ràng.
-  - C8 (`10/10`): Giao thức benchmark đúng thứ tự, fresh recall thread riêng cho từng câu, state sạch lặp lại được.
-  - C9 (`5/5`): 6 test cá nhân trong `test_agents.py` (4 cốt lõi + 2 ngoài dataset) có assertion thật và đều pass.
-  - C10 (`10/10`): Báo cáo đúng quy cách, đầy đủ log thật từ chương trình.
-  - **Tổng tự đánh giá**: **100/100** (bắt buộc), **0/10** (bonus).
+  - C1 (`5/5`), C2 (`10/10`), C3 (`15/15`), C4 (`10/10`), C5 (`15/15`), C6 (`10/10`), C7 (`10/10`), C8 (`10/10`), C9 (`5/5`), C10 (`10/10`).
+  - **Tổng bắt buộc**: **100/100**.
+- **Tổng bonus tự đánh giá**: **6/10** (`B1: +3/3`, `B2: +3/3`, `B3: 0/4`).
 
 ## AI, tài liệu tham khảo và khó khăn
 

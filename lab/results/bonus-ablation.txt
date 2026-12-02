@@ -1,0 +1,24 @@
+## Standard Benchmark (conversations.json)
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2776 |                     12240 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                3031 |                     24488 |                      1 |                  5 |                     631 |             0 |
+
+## Long-Context Stress Benchmark (advanced_long_context.json)
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2799 |                     22319 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                2873 |                      9629 |                      1 |                  5 |                     490 |            15 |
+
+## Bonus B1 — Confidence Threshold Ablation (Hedged Noise Case)
+| Agent               |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|---------------------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Adv (threshold=0.0) |                 168 |                       451 |                    0.5 |               2.67 |                     183 |             0 |
+| Adv (threshold=0.7) |                 175 |                       429 |                    1   |               5    |                     179 |             0 |
+
+## Bonus B2 — Controlled Memory Decay Ablation (Standard Suite)
+| Agent              |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|--------------------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Adv (no decay)     |                3031 |                     24488 |                  1     |               5    |                     631 |             0 |
+| Adv (half_life=18) |                3035 |                     23417 |                  0.857 |               4.59 |                     516 |             0 |
+| Adv (half_life=8)  |                2991 |                     20055 |                  0.714 |               3.99 |                     293 |             0 |

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import tempfile
@@ -194,8 +195,80 @@ def _run_suite(conversations: list[dict[str, Any]], base_config: LabConfig) -> l
         ]
 
 
+def run_bonus_ablation(base_config: LabConfig, standard: list[dict[str, Any]]) -> str:
+    """Run offline B1 (confidence threshold) and B2 (controlled memory decay) ablations."""
+
+    confidence_suite = [
+        {
+            "id": "conf-01",
+            "user_id": "conf_user",
+            "turns": [
+                "Mình tên là Minh Quân. Mình đang sống ở Huế và làm backend engineer.",
+                "Có lẽ mình chuyển sang sống ở Đà Lạt nhưng chưa chắc.",
+                "Mình đang cân nhắc làm product manager vào năm sau.",
+                "Hình như đồ uống yêu thích của mình là trà xanh.",
+            ],
+            "recall_questions": [
+                {
+                    "question": "Mình tên gì, đang ở đâu và làm nghề gì?",
+                    "expected_contains": ["Minh Quân", "Huế", "backend engineer"],
+                },
+            ],
+        },
+        {
+            "id": "conf-02",
+            "user_id": "conf_user",
+            "turns": [
+                "Đồ uống yêu thích là cà phê đen.",
+            ],
+            "recall_questions": [
+                {
+                    "question": "Hiện tại mình đang ở đâu, làm nghề gì và thích uống gì?",
+                    "expected_contains": ["Huế", "backend engineer", "cà phê đen"],
+                },
+            ],
+        },
+    ]
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        b1_rows: list[BenchmarkRow] = []
+        for label, threshold in (("Adv (threshold=0.0)", 0.0), ("Adv (threshold=0.7)", 0.7)):
+            state_dir = tmp_root / f"b1_{threshold}"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            cfg = dataclasses.replace(base_config, state_dir=state_dir, confidence_threshold=threshold)
+            agent = AdvancedAgent(cfg, force_offline=True)
+            b1_rows.append(run_agent_benchmark(label, agent, confidence_suite, cfg))
+
+        b2_rows: list[BenchmarkRow] = []
+        for label, half_life in (
+            ("Adv (no decay)", None),
+            ("Adv (half_life=18)", 18.0),
+            ("Adv (half_life=8)", 8.0),
+        ):
+            state_dir = tmp_root / f"b2_{half_life}"
+            state_dir.mkdir(parents=True, exist_ok=True)
+            cfg = dataclasses.replace(base_config, state_dir=state_dir)
+            agent = AdvancedAgent(cfg, force_offline=True, decay_half_life=half_life, decay_min_strength=0.35)
+            b2_rows.append(run_agent_benchmark(label, agent, standard, cfg))
+
+    return "\n".join(
+        [
+            "## Bonus B1 — Confidence Threshold Ablation (Hedged Noise Case)",
+            format_rows(b1_rows),
+            "",
+            "## Bonus B2 — Controlled Memory Decay Ablation (Standard Suite)",
+            format_rows(b2_rows),
+        ]
+    )
+
+
 def main() -> None:
     """Run Standard and Long-Context Stress benchmark suites and print comparison tables."""
+
+    parser = argparse.ArgumentParser(description="Run Day18 Track3 offline memory benchmarks.")
+    parser.add_argument("--bonus", action="store_true", help="Also run B1/B2 bonus ablation tables.")
+    args = parser.parse_args()
 
     config = load_config(Path(__file__).resolve().parents[2])
     standard = load_conversations(config.data_dir / "conversations.json")
@@ -209,6 +282,10 @@ def main() -> None:
     print()
     print("## Long-Context Stress Benchmark (advanced_long_context.json)")
     print(format_rows(stress_rows))
+
+    if args.bonus:
+        print()
+        print(run_bonus_ablation(config, standard))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from memory_store import (
     answer_recall_from_facts,
     estimate_tokens,
     extract_profile_updates,
+    extract_profile_updates_with_confidence,
     merge_profile_facts,
 )
 from model_provider import build_chat_model
@@ -25,9 +26,17 @@ class AgentContext:
 class AdvancedAgent:
     """Agent B: within-session recent messages + persistent `User.md` + compact summary."""
 
-    def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
+    def __init__(
+        self,
+        config: LabConfig | None = None,
+        force_offline: bool = False,
+        decay_half_life: float | None = None,
+        decay_min_strength: float = 0.35,
+    ) -> None:
         self.config = config or load_config()
         self.force_offline = force_offline
+        self.decay_half_life = decay_half_life
+        self.decay_min_strength = decay_min_strength
         self.profile_store = UserProfileStore(self.config.state_dir / "profiles")
         self.compact_memory = CompactMemoryManager(
             threshold_tokens=self.config.compact_threshold_tokens,
@@ -36,6 +45,7 @@ class AdvancedAgent:
         self.thread_tokens: dict[str, int] = {}
         self.thread_prompt_tokens: dict[str, int] = {}
         self._thread_scopes: dict[str, list[str]] = {}
+        self.last_pruned_fields: list[str] = []
 
         # (Tuỳ chọn, bonus) bật live mode khi config cho phép, ví dụ:
         # if not force_offline and self.config.live_mode:
@@ -84,12 +94,33 @@ class AdvancedAgent:
         scopes = self._thread_scopes.get(thread_id, [])
         return sum(self.compact_memory.compaction_count(scoped) for scoped in scopes)
 
-    def _reply_offline(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """Process one turn using extraction -> `User.md` -> compact memory -> recall."""
+    def _extract_confident_updates(self, message: str) -> dict[str, str]:
+        """Filter extracted candidate facts by `self.config.confidence_threshold`."""
 
-        updates = extract_profile_updates(message)
+        scored = extract_profile_updates_with_confidence(message)
+        return {
+            field: value
+            for field, (value, confidence) in scored.items()
+            if confidence >= self.config.confidence_threshold
+        }
+
+    def _reply_offline(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
+        """Process one turn using extraction -> `User.md` -> optional decay -> compact -> recall."""
+
+        updates = self._extract_confident_updates(message)
         if updates:
             self.profile_store.upsert_facts(user_id, updates)
+
+        if self.decay_half_life is not None:
+            step = self.profile_store.advance_decay_step(user_id)
+            if updates:
+                self.profile_store.record_fact_observations(user_id, list(updates.keys()), step)
+            self.last_pruned_fields = self.profile_store.apply_decay(
+                user_id,
+                current_step=step,
+                half_life=self.decay_half_life,
+                min_strength=self.decay_min_strength,
+            )
 
         scoped = self._scoped_thread_id(user_id, thread_id)
         self.compact_memory.append(scoped, "user", message)
@@ -135,7 +166,7 @@ class AdvancedAgent:
         for msg in ctx["messages"]:  # type: ignore[union-attr]
             if msg["role"] != "user":
                 continue
-            recent_updates = extract_profile_updates(str(msg["content"]))
+            recent_updates = self._extract_confident_updates(str(msg["content"]))
             if recent_updates:
                 facts = merge_profile_facts(facts, recent_updates)
 
