@@ -68,7 +68,7 @@ _NAME_RE = re.compile(
 _PROFESSION_RE = re.compile(
     r"(?:nghề(?:\s+nghiệp)?(?:\s+hiện\s+tại)?(?:\s+(?:của\s+mình|của\s+tôi|thì))?\s+(?:vẫn\s+là|hiện\s+là|là)\s+"
     r"|^\s*nghề\s+(?!nghiệp\b)"
-    r"|(?:(?:mình|tôi)\s+(?:vẫn\s+là|hiện\s+là|đang\s+làm|vẫn\s+làm|làm\s+nghề|làm)|(?:^|\bvà\s+)đang\s+làm)\s+"
+    r"|(?:(?:mình|tôi)\s+(?:vẫn\s+là|hiện\s+là|đang\s+làm|vẫn\s+làm|làm\s+nghề|làm)|(?:^|\bvà\s+)(?:đang\s+)?làm)\s+"
     r"|chuyển\s+sang(?:\s+làm)?\s+)"
     r"([A-Za-zÀ-ỹ0-9/+_\-]+(?:\s+[A-Za-zÀ-ỹ0-9/+_\-]+){0,4})",
     re.IGNORECASE,
@@ -77,6 +77,7 @@ _PROFESSION_STOP_FIRST = frozenset(
     {
         "việc", "gì", "sạch", "rõ", "thêm", "quen", "bài", "test", "benchmark", "data",
         "sống", "ở", "đến", "về", "tới", "nghiệp", "của", "này", "cũ", "mới", "cho",
+        "được", "mất", "đẹp", "nhiều", "ít", "giàu", "lớn",
     }
 )
 _DRINK_RE = re.compile(
