@@ -3,8 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from vi_text import find_known_locations, normalize_text, split_sentences
 
@@ -141,6 +144,7 @@ class UserProfileStore:
     """Persistent per-user markdown profile store under `root_dir`."""
 
     root_dir: Path
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     def path_for(self, user_id: str) -> Path:
         """Map a safe `user_id` to an isolated `User.md` path strictly inside `root_dir`."""
@@ -159,44 +163,49 @@ class UserProfileStore:
             digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:12]
             folder_name = f"{slug}--{digest}"
 
-        root_resolved = self.root_dir.resolve()
-        candidate = self.root_dir / folder_name / "User.md"
-        if not candidate.resolve().is_relative_to(root_resolved):
-            raise ValueError(f"Resolved path escapes root_dir for user_id: {user_id!r}")
-        return candidate
+        with self._lock:
+            root_resolved = self.root_dir.resolve()
+            candidate = self.root_dir / folder_name / "User.md"
+            if not (root_resolved / folder_name / "User.md").resolve().is_relative_to(root_resolved):
+                raise ValueError(f"Resolved path escapes root_dir for user_id: {user_id!r}")
+            return candidate
 
     def read_text(self, user_id: str) -> str:
         """Return `User.md` contents, or empty string if the user has no profile yet."""
 
-        path = self.path_for(user_id)
-        if not path.exists():
-            return ""
-        return path.read_text(encoding="utf-8")
+        with self._lock:
+            path = self.path_for(user_id)
+            if not path.exists():
+                return ""
+            return path.read_text(encoding="utf-8")
 
     def write_text(self, user_id: str, content: str) -> Path:
         """Write `content` to `User.md` (creating parent directories) and return its path."""
 
-        path = self.path_for(user_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        return path
+        with self._lock:
+            path = self.path_for(user_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+            return path
 
     def edit_text(self, user_id: str, search_text: str, replacement: str) -> bool:
         """Replace the first occurrence of `search_text` in `User.md` and report if changed."""
 
         if not search_text:
             return False
-        current = self.read_text(user_id)
-        if search_text not in current:
-            return False
-        self.write_text(user_id, current.replace(search_text, replacement, 1))
-        return True
+        with self._lock:
+            current = self.read_text(user_id)
+            if search_text not in current:
+                return False
+            self.write_text(user_id, current.replace(search_text, replacement, 1))
+            return True
 
     def file_size(self, user_id: str) -> int:
         """Return the current `User.md` size in UTF-8 bytes (0 if absent)."""
 
-        path = self.path_for(user_id)
-        return path.stat().st_size if path.exists() else 0
+        with self._lock:
+            path = self.path_for(user_id)
+            return path.stat().st_size if path.exists() else 0
 
     def facts(self, user_id: str) -> dict[str, str]:
         """Parse structured profile fields from `User.md`."""
@@ -233,12 +242,13 @@ class UserProfileStore:
     def upsert_facts(self, user_id: str, updates: dict[str, str]) -> Path:
         """Merge extracted facts into `User.md`, replacing corrected scalar values cleanly."""
 
-        if not updates:
-            return self.path_for(user_id)
+        with self._lock:
+            if not updates:
+                return self.path_for(user_id)
 
-        current_text = self.read_text(user_id)
-        merged = merge_profile_facts(self.facts(user_id), updates)
-        return self._render_and_write_facts(user_id, merged, current_text)
+            current_text = self.read_text(user_id)
+            merged = merge_profile_facts(self.facts(user_id), updates)
+            return self._render_and_write_facts(user_id, merged, current_text)
 
     def _meta_path_for(self, user_id: str) -> Path:
         return self.path_for(user_id).with_name("User.meta.json")
@@ -404,6 +414,35 @@ def answer_recall_from_facts(question: str, facts: dict[str, str], no_info_reply
     if not parts:
         return no_info_reply
     return "; ".join(parts) + "."
+
+
+_TRANSIENT_LIVE_ERRORS = ("503", "429", "unavailable", "resource_exhausted", "high demand", "rate limit", "overloaded")
+
+
+def invoke_live_with_retry(
+    graph: Any,
+    payload: dict[str, Any],
+    *,
+    config: dict[str, Any],
+    context: Any = None,
+    max_retries: int = 4,
+    base_delay: float = 2.0,
+) -> Any:
+    """Invoke a live LangChain graph with exponential backoff on transient 429/503 API errors."""
+
+    kwargs: dict[str, Any] = {"config": config}
+    if context is not None:
+        kwargs["context"] = context
+
+    for attempt in range(max_retries + 1):
+        try:
+            return graph.invoke(payload, **kwargs)
+        except Exception as exc:
+            err_lower = str(exc).casefold()
+            is_transient = any(marker in err_lower for marker in _TRANSIENT_LIVE_ERRORS)
+            if not is_transient or attempt >= max_retries:
+                raise
+            time.sleep(base_delay * (2**attempt))
 
 
 def _unstructured_lines(markdown: str) -> list[str]:

@@ -8,7 +8,7 @@ from pathlib import Path
 from agent_advanced import AdvancedAgent
 from agent_baseline import BaselineAgent
 from config import load_config
-from memory_store import estimate_tokens, extract_profile_updates_with_confidence
+from memory_store import estimate_tokens, extract_profile_updates_with_confidence, invoke_live_with_retry
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -153,3 +153,28 @@ def test_b3_live_routing_and_force_offline_guard(tmp_path: Path) -> None:
     assert base_live.token_usage("t_live") == estimate_tokens("Xin chào") + estimate_tokens(base_res["response"])
     assert adv_live.token_usage("t_live") == estimate_tokens("Mình ở Huế") + estimate_tokens(adv_res["response"])
     assert fake_adv_graph.calls[0][2].user_id == "u1"
+
+
+def test_b3_live_retry_recovers_from_transient_503() -> None:
+    """B3: verify transient 503/429 API errors are retried cleanly."""
+
+    class _FlakyGraph:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        def invoke(self, payload, config=None):
+            self.attempts += 1
+            if self.attempts < 3:
+                raise RuntimeError("503 UNAVAILABLE: high demand")
+            return {"messages": [_FakeMsg(type="ai", content="OK after retry")]}
+
+    graph = _FlakyGraph()
+    result = invoke_live_with_retry(
+        graph,
+        {"messages": [{"role": "user", "content": "ping"}]},
+        config={"configurable": {"thread_id": "t"}},
+        max_retries=3,
+        base_delay=0.0,
+    )
+    assert graph.attempts == 3
+    assert result["messages"][-1].content == "OK after retry"

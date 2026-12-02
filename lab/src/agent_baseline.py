@@ -8,6 +8,7 @@ from memory_store import (
     answer_recall_from_facts,
     estimate_tokens,
     extract_profile_updates,
+    invoke_live_with_retry,
     merge_profile_facts,
 )
 from model_provider import (
@@ -109,7 +110,8 @@ class BaselineAgent:
         session = self.sessions.setdefault(thread_id, SessionState())
         session.messages.append({"role": "user", "content": message})
 
-        result = self.langchain_agent.invoke(
+        result = invoke_live_with_retry(
+            self.langchain_agent,
             {"messages": [{"role": "user", "content": message}]},
             config={"configurable": {"thread_id": thread_id}},
         )

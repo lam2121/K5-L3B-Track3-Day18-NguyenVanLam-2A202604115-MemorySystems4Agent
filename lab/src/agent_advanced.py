@@ -12,6 +12,7 @@ from memory_store import (
     estimate_tokens,
     extract_profile_updates,
     extract_profile_updates_with_confidence,
+    invoke_live_with_retry,
     merge_profile_facts,
 )
 from model_provider import (
@@ -211,7 +212,8 @@ class AdvancedAgent:
 
         scoped = self._scoped_thread_id(user_id, thread_id)
         ctx = AgentContext(user_id=user_id, memory_path=str(self.profile_store.path_for(user_id)))
-        result = self.langchain_agent.invoke(
+        result = invoke_live_with_retry(
+            self.langchain_agent,
             {"messages": [{"role": "user", "content": message}]},
             config={"configurable": {"thread_id": scoped}},
             context=ctx,
@@ -255,8 +257,13 @@ class AdvancedAgent:
             from langchain.agents.middleware import ModelRequest
         except ImportError:
             from langchain.agents.middleware.types import ModelRequest
-        from langchain.tools import ToolRuntime, tool
+        from langchain.tools import tool
         from langgraph.checkpoint.memory import InMemorySaver
+        from langgraph.runtime import get_runtime
+
+        # Expose lazy-imported annotation in module globals because
+        # `from __future__ import annotations` defers typing resolution.
+        globals()["ModelRequest"] = ModelRequest
 
         profile_store = self.profile_store
         confidence_threshold = self.config.confidence_threshold
@@ -266,35 +273,35 @@ class AdvancedAgent:
                 return str(runtime_ctx["user_id"])
             return str(runtime_ctx.user_id)
 
-        @tool
-        def read_user_profile(runtime: ToolRuntime[AgentContext]) -> str:
-            """Read the persistent `User.md` profile for the current user."""
-
-            uid = _ctx_user_id(runtime.context)
-            return profile_store.read_text(uid) or "(Chưa có hồ sơ User.md)"
+        def _current_user_id() -> str:
+            return _ctx_user_id(get_runtime(AgentContext).context)
 
         @tool
-        def write_user_profile(content: str, runtime: ToolRuntime[AgentContext]) -> str:
+        def read_user_profile(section: str = "all") -> str:
+            """Read the persistent `User.md` profile for the current user (`section` defaults to `'all'`)."""
+
+            _ = section
+            return profile_store.read_text(_current_user_id()) or "(Chưa có hồ sơ User.md)"
+
+        @tool
+        def write_user_profile(content: str) -> str:
             """Overwrite the persistent `User.md` profile with clean Markdown."""
 
-            uid = _ctx_user_id(runtime.context)
-            profile_store.write_text(uid, content)
+            profile_store.write_text(_current_user_id(), content)
             return "Đã lưu hồ sơ User.md."
 
         @tool
-        def edit_user_profile(search_text: str, replacement: str, runtime: ToolRuntime[AgentContext]) -> str:
+        def edit_user_profile(search_text: str, replacement: str) -> str:
             """Replace the first occurrence of `search_text` inside `User.md`."""
 
-            uid = _ctx_user_id(runtime.context)
-            changed = profile_store.edit_text(uid, search_text, replacement)
+            changed = profile_store.edit_text(_current_user_id(), search_text, replacement)
             return "Đã cập nhật User.md." if changed else "Không tìm thấy đoạn cần sửa trong User.md."
 
         @tool
-        def upsert_user_fact(field: str, value: str, runtime: ToolRuntime[AgentContext]) -> str:
+        def upsert_user_fact(field: str, value: str) -> str:
             """Update or replace one structured profile field in `User.md`."""
 
-            uid = _ctx_user_id(runtime.context)
-            profile_store.upsert_facts(uid, {field: value})
+            profile_store.upsert_facts(_current_user_id(), {field: value})
             return f"Đã cập nhật trường '{field}' trong User.md."
 
         @dynamic_prompt

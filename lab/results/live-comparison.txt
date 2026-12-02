@@ -1,0 +1,24 @@
+AI message at index 10 converted to no Gemini parts; using an empty text part.
+AI message at index 10 converted to no Gemini parts; using an empty text part.
+AI message at index 10 converted to no Gemini parts; using an empty text part.
+AI message at index 10 converted to no Gemini parts; using an empty text part.
+AI message at index 10 converted to no Gemini parts; using an empty text part.
+## Standard Benchmark (conversations.json)
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2776 |                     12240 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                3031 |                     24488 |                      1 |                  5 |                     631 |             0 |
+
+## Long-Context Stress Benchmark (advanced_long_context.json)
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2799 |                     22319 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                2873 |                      9629 |                      1 |                  5 |                     490 |            15 |
+
+## Bonus B3 — Offline vs Live Comparison (1 conversations; provider=gemini, model=gemini-3.5-flash-lite)
+| Agent            |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|------------------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Offline Baseline |                 222 |                      1002 |                      0 |                  1 |                       0 |             0 |
+| Offline Advanced |                 219 |                      1530 |                      1 |                  5 |                     300 |             0 |
+| Live Baseline    |                 742 |                      3329 |                      0 |                  1 |                       0 |             0 |
+| Live Advanced    |                1223 |                     15049 |                      1 |                  5 |                     487 |             7 |

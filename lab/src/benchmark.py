@@ -5,6 +5,7 @@ import dataclasses
 import json
 import tempfile
 import unicodedata
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -325,6 +326,7 @@ def main() -> None:
         print(run_bonus_ablation(config, standard))
 
     if args.live:
+        warnings.filterwarnings("ignore", message=".*sampling parameter.*", category=UserWarning)
         print()
         print(run_live_comparison(config, standard, max_convs=args.live_convs))
 
